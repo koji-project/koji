@@ -4,7 +4,6 @@
 #from kojiweb import util
 
 #include "includes/header.chtml"
-#set $nvrpath = $pathinfo.build($build)
 
   <h4>Information for build <a href="buildinfo?buildID=$build.id">$koji.buildLabel($build)</a></h4>
 
@@ -162,7 +161,6 @@
           <tr><th>src</th><th></th></tr>
           #for $rpm in $rpmsByArch['src']
           #set $rpmfile = '%(name)s-%(version)s-%(release)s.%(arch)s.rpm' % $rpm
-          #set $rpmpath = $pathinfo.rpm($rpm)
           <tr>
             <td></td>
             #if $rpm.metadata_only
@@ -170,7 +168,7 @@
             #elif $build.state == $koji.BUILD_STATES.DELETED
             <td>$rpmfile (<a href="rpminfo?rpmID=$rpm.id">info</a>)
             #else
-            <td>$rpmfile (<a href="rpminfo?rpmID=$rpm.id">info</a>) (<a href="$nvrpath/$rpmpath">download</a>)</td>
+            <td>$rpmfile (<a href="rpminfo?rpmID=$rpm.id">info</a>) (<a href="$rpm.dl_url">download</a>)</td>
             #end if
           </tr>
           #end for
@@ -186,11 +184,10 @@
           #for $rpm in $rpmsByArch[$arch]
           <tr>
             #set $rpmfile = '%(name)s-%(version)s-%(release)s.%(arch)s.rpm' % $rpm
-            #set $rpmpath = $pathinfo.rpm($rpm)
             <td></td>
             <td>
               #if $build.state != $koji.BUILD_STATES.DELETED
-              $rpmfile (<a href="rpminfo?rpmID=$rpm.id">info</a>) (<a href="$nvrpath/$rpmpath">download</a>)
+              $rpmfile (<a href="rpminfo?rpmID=$rpm.id">info</a>) (<a href="$rpm.dl_url">download</a>)
               #else
               $rpmfile (<a href="rpminfo?rpmID=$rpm.id">info</a>)
               #end if

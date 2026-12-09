@@ -268,9 +268,9 @@ $value
       <th>Output</th>
       <td>
         #for $volume, $filename in $output
-        <a href="$pathinfo.task($task.id, volume=$volume)/$quote($filename)">$filename</a>
+        <a href="getfile?taskID=$task.id&volume=$quote($volume, safe='')&name=$quote($filename, safe='')">$filename</a>
            #if $filename.endswith('.log')
-           (<a href="getfile?taskID=$task.id&volume=$volume&name=$quote($filename)&offset=-4000">tail</a>)
+           (<a href="getfile?taskID=$task.id&volume=$quote($volume, safe='')&name=$quote($filename, safe='')&offset=-4000">tail</a>)
            #end if
         <br/>
         #end for

@@ -31,6 +31,8 @@ import re
 import sys
 import time
 import itertools
+from urllib.parse import quote, urlencode
+from urllib.request import urlopen
 
 import koji
 from koji.tasks import parse_task_params
@@ -843,8 +845,21 @@ def _sortByExtAndName(item):
     return (kExt, kRoot)
 
 
-def getfile(environ, taskID, name, volume='DEFAULT', offset=None, size=None):
+def getfile(environ, taskID=None, name=None, volume='DEFAULT', offset=None, size=None,
+            buildID=None):
+    """Download a task output or a file relative to a build's directory.
+
+    Offset and size apply only to task outputs.
+    """
+    if (taskID is None) == (buildID is None):
+        raise koji.GenericError('either taskID or buildID must be specified')
+    if not name:
+        raise koji.GenericError('name must be specified')
     server = _getServer(environ)
+    if buildID is not None:
+        if offset is not None or size is not None:
+            raise koji.GenericError('offset and size require taskID')
+        return _get_build_file(server, environ, int(buildID), name)
     taskID = int(taskID)
 
     output = server.listTaskOutput(taskID, stat=True, all_volumes=True)
@@ -853,17 +868,7 @@ def getfile(environ, taskID, name, volume='DEFAULT', offset=None, size=None):
     except KeyError:
         raise koji.GenericError('no file "%s" output by task %i' % (name, taskID))
 
-    mime_guess = mimetypes.guess_type(name, strict=False)[0]
-    if mime_guess:
-        ctype = mime_guess
-    else:
-        if name.endswith('.log') or name.endswith('.ks'):
-            ctype = 'text/plain'
-        else:
-            ctype = 'application/octet-stream'
-    if ctype != 'text/plain':
-        environ['koji.headers'].append(['Content-Disposition', 'attachment; filename=%s' % name])
-    environ['koji.headers'].append(['Content-Type', ctype])
+    _file_headers(environ, name)
 
     file_size = int(file_info['st_size'])
     if offset is None:
@@ -888,6 +893,53 @@ def getfile(environ, taskID, name, volume='DEFAULT', offset=None, size=None):
 
     # environ['koji.headers'].append(['Content-Length', str(size)])
     return _chunk_file(server, environ, taskID, name, offset, size, volume)
+
+
+def _file_headers(environ, name):
+    mime_guess = mimetypes.guess_type(name, strict=False)[0]
+    if mime_guess:
+        ctype = mime_guess
+    elif name.endswith('.log') or name.endswith('.ks'):
+        ctype = 'text/plain'
+    else:
+        ctype = 'application/octet-stream'
+    if ctype != 'text/plain':
+        filename = quote(name.rsplit('/', 1)[-1], safe='')
+        environ['koji.headers'].append(
+            ['Content-Disposition', "attachment; filename*=UTF-8''%s" % filename])
+    environ['koji.headers'].append(['Content-Type', ctype])
+
+
+def _get_build_file(server, environ, buildID, name):
+    if (name.startswith('/') or '\\' in name or '..' in name.split('/') or
+            any(ord(char) < 32 or ord(char) == 127 for char in name)):
+        raise koji.GenericError('invalid build file name')
+    build = server.getBuild(buildID, strict=True)
+    if build['state'] == koji.BUILD_STATES['DELETED']:
+        raise koji.GenericError('build has been deleted')
+    pathinfo = koji.PathInfo(topdir=environ['koji.options']['KojiFilesURL'])
+    url = '%s/%s' % (pathinfo.build(build), quote(name, safe='/'))
+    try:
+        response = urlopen(url, timeout=60)
+    except OSError as exc:
+        raise koji.GenericError('Unable to download build file: %s' % exc)
+    _file_headers(environ, name)
+    return _chunk_build_file(response)
+
+
+def _chunk_build_file(response):
+    try:
+        while True:
+            chunk = response.read(1048576)
+            if not chunk:
+                break
+            yield chunk
+    finally:
+        response.close()
+
+
+def _build_file_url(buildID, name):
+    return 'getfile?' + urlencode({'buildID': buildID, 'name': name})
 
 
 def _chunk_file(server, environ, taskID, name, offset, size, volume):
@@ -1258,6 +1310,7 @@ def buildinfo(environ, buildID):
     rpms.sort(key=_sortbyname)
     typeinfo = server.getBuildType(buildID)
     archiveIndex = {}
+    buildpath = pathinfo.build(build) + '/'
     for btype in typeinfo:
         archives = server.listArchives(build['id'], type=btype, queryOpts={'order': 'filename'})
         idx = archiveIndex.setdefault(btype, {})
@@ -1275,12 +1328,14 @@ def buildinfo(environ, buildID):
             else:
                 archive['display'] = archive['filename']
                 archive['dl_url'] = '/'.join([pathinfo.typedir(build, btype), archive['filename']])
+            archive['dl_url'] = _build_file_url(buildID, archive['dl_url'][len(buildpath):])
             ext = os.path.splitext(archive['filename'])[1][1:]
             idx.setdefault(ext, []).append(archive)
 
     rpmsByArch = {}
     debuginfos = []
     for rpm in rpms:
+        rpm['dl_url'] = _build_file_url(buildID, pathinfo.rpm(rpm))
         if koji.is_debuginfo(rpm['name']):
             debuginfos.append(rpm)
         else:
@@ -1330,7 +1385,8 @@ def buildinfo(environ, buildID):
     logs = server.getBuildLogs(buildID)
     logs_by_dir = {}
     for loginfo in logs:
-        loginfo['dl_url'] = "%s/%s" % (topurl, loginfo['path'])
+        logpath = '/'.join(['data/logs', loginfo['dir'], loginfo['name']])
+        loginfo['dl_url'] = _build_file_url(buildID, logpath)
         logdir = loginfo['dir']
         if logdir == '.':
             logdir = ''
